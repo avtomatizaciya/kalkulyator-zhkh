@@ -101,7 +101,7 @@ function renderAutomaticTariffs(){
   if(host.dataset.fields===signature)return;
   host.dataset.fields=signature;host.replaceChildren();
   const required=batchMissing.filter(([key])=>!batchSuggestions[key]);
-  const message=required.length?'Автоматически не установлены: '+required.map(f=>f[1].toLowerCase()).join(', '):batchEvidence?'Источник условий: паспорт дома от '+batchEvidence.house.sourceDate+'. '+(batchMissing.length?'Не подтверждено: '+batchMissing.map(f=>f[1].toLowerCase()).join(', '):'Условия найдены.'):'Цена сравнивается с опубликованной ставкой. Применимость к вашему дому не подтверждена.';
+  const message=required.length?'Чтобы сверить тариф, укажите: '+required.map(f=>f[1].toLowerCase()).join(', '):batchEvidence?'Источник условий: паспорт дома от '+batchEvidence.house.sourceDate+'. '+(batchMissing.length?'Не подтверждено: '+batchMissing.map(f=>f[1].toLowerCase()).join(', '):'Условия найдены.'):'Цена сравнивается с опубликованной ставкой. Применимость к вашему дому не подтверждена.';
   host.append(node('p',batchNotice||message,'note'));
   const edit=node('button','Условия и источники','text-button');edit.onclick=openBatch;host.append(edit);
 }

@@ -198,6 +198,58 @@
     }
     return rows;
   }
+  // Столбцы берём только по напечатанной шапке. Незнакомый столбец (долг, льгота, пени) - таблицу не читаем:
+  // лучше ручной перенос, чем цифра не из той колонки. Шапка может повториться на следующей странице.
+  const headerWords=[['unit',/^ед(?:\.|иница)?(?:\s*изм(?:\.|ерения)?)?/i],['quantity',/^(?:об[ъь]?[её]м|кол-?во|количество|расход)/i],['rate',/^(?:тариф|ставка|цена)/i],['correction',/^перерасч[её]т\S*/i],['final',/^(?:итого(?:\s+к\s+оплате)?|всего(?:\s+к\s+оплате)?|к\s+оплате)/i],['original',/^(?:начислено|сумма|стоимость)/i],['',/^(?:вид|наименование|услуг[аи]|руб\.?|₽|[,()|/.-]+)/i]];
+  function headerColumns(line) {
+    const columns=[];let rest=line.trim();
+    if(!/^(?:вид|наименование|услуг[аи])/i.test(rest))return null;
+    while(rest){
+      const hit=headerWords.map(([key,pattern])=>[key,rest.match(pattern)]).find(([,m])=>m);
+      if(!hit)return null;
+      if(hit[0]){if(columns.includes(hit[0]))return null;columns.push(hit[0]);}
+      rest=rest.slice(hit[1][0].length).trim();
+    }
+    return ['quantity','rate','original'].every(k=>columns.includes(k))?columns.filter(k=>k!=='unit'):null;
+  }
+  function labelledRows(text) {
+    const rows=[];let columns=null,section=0;
+    // Вторая страница бывает копией первой (отрывной корешок): полностью совпавшую строку второй раз не считаем.
+    const same=r=>[r.kind,r.title,r.quantity,r.rate,r.billed,r.correction].join('|'),seen=new Map();
+    const push=r=>{const key=same(r);if(r.billed&&seen.has(key)&&seen.get(key)!==section)return;seen.set(key,section);rows.push(r);};
+    for(const raw of text.split(/\n/)) {
+      const line=raw.replace(/[|!\[\]{}]+/g,' ').trim();
+      const header=headerColumns(line);
+      if(header){columns=header;section++;continue;}
+      if(!columns)continue;
+      if(/^\s*(?:Итого|Всего|Сальдо|Справочная|Сведения)/i.test(line)){columns=null;continue;}
+      if(/долг|аванс|пени|сальдо/i.test(line))continue;
+      const found=names.find(([,pattern])=>pattern.test(line));
+      if(!found&&!/[а-яё]{3}/i.test(line))continue;
+      const unit=line.match(/(?:^|\s)(м[23³²]|куб\.?\s*м\.?|кв\.?\s*м\.?|Гкал|кВт[·*./]?ч)(?=\s|$)/i);
+      const tail=unit?line.slice(unit.index+unit[0].length):line.slice(found?line.match(found[1]).index+line.match(found[1])[0].length:line.search(/\s[-−–]?\d/)+1||line.length);
+      const title=(unit?line.slice(0,unit.index):line.slice(0,line.length-tail.length)).replace(/\s+/g,' ').trim();
+      const cells=(tail.match(/[-−–]?\d{1,3}(?:[ \u00a0]\d{3})+[,.]\d+|[-−–]?\d+(?:[,.]\d+)?/g)||[]).map(v=>v.replace(/\s/g,'').replace(/[−–]/,'-').replace(',','.'));
+      const u=unit?unit[1]:'',row={kind:found?.[0]||'other',mode:'quantity',quantity:'',rate:'',billed:'',rateBasis:'1'};
+      if(!found)Object.assign(row,{title:title||'Другая услуга',unit:'ед.'});
+      if(unit)Object.assign(row,{title,unit:/^(?:м[2²]|кв\.?\s*м)/i.test(u)?'м²':/^(?:м[3³]|куб)/i.test(u)?'м³':/^г/i.test(u)?'Гкал':'кВт·ч'});
+      if(cells.length!==columns.length){
+        // Услугу видим, но числа по столбцам не раскладываются: оставляем строку пустой, а не выбрасываем молча.
+        if((columns.length>3||!found)&&cells.length>1)push({...row,confidence:'partial'});
+        continue;
+      }
+      const value=Object.fromEntries(columns.map((k,i)=>[k,cells[i]]));
+      if(Number(value.quantity)<0||Number(value.rate)<0)continue;
+      // Начислено и итог напечатаны одинаково - перерасчёта нет, даже если распознавание прочло «0,00» как «200».
+      const correction=value.final!==undefined&&Number(value.final)===Number(value.original)?0:Number(value.correction||0),total=Math.round((Number(value.original)+correction)*100)/100;
+      const agreed=value.final===undefined||Math.abs(total-Number(value.final))<=.011;
+      Object.assign(row,{quantity:String(Number(value.quantity)),rate:String(Number(value.rate)),billed:agreed?String(total):''});
+      if(value.correction!==undefined)row.correction=String(correction);
+      if(!agreed)row.confidence='partial';
+      push(row);
+    }
+    return rows;
+  }
   function parse(text, pages = []) {
     text = text.replace(/\u00a0/g, ' ');
     const rows = tableRows(pages);
@@ -217,16 +269,7 @@
         if (n.length >= 4 && n[2] === 1) rows.push({ kind: 'gas', mode: 'quantity', method:'normative', quantity: String(n[0]), rate: String(n[1]), rateBasis: '1000', billed: String(n[3]) });
       }
     }
-    const simple = text.split(/^\s*Услуга\s+Об[ъь]ем\s+Тариф\s+Начислено\s*$/im)[1]?.split(/^\s*(?:Итого|Всего|Сальдо|Справочная|Сведения)/im)[0] || '';
-    if (!rows.length) for (const line of simple.split(/\n/)) {
-      if (/долг|аванс|пени|итого|всего|сальдо/i.test(line)) continue;
-      const found = names.find(([, pattern]) => pattern.test(line));
-      if (!found) continue;
-      const n = numbers(line.replace(found[1], ''));
-      // Only propose an unambiguous three-column quantity/rate/charge row.
-      // Wider tables require a person to map their columns.
-      if (n.length === 3 && n.every(Number.isFinite)) rows.push({ kind: found[0], mode: 'quantity', quantity: String(n[0]), rate: String(n[1]), billed: String(n[2]), rateBasis: '1' });
-    }
+    if (!rows.length) rows.push(...labelledRows(text));
     const monthNames = ['январь','февраль','март','апрель','май','июнь','июль','август','сентябрь','октябрь','ноябрь','декабрь'];
     const date = text.toLowerCase().match(new RegExp('(' + monthNames.join('|') + ')\\s+(20\\d{2})'));
     let period = date ? date[2] + '-' + String(monthNames.indexOf(date[1]) + 1).padStart(2, '0') : '';

@@ -3,6 +3,7 @@
   const Calc = typeof module !== 'undefined' && module.exports ? require('./calc.js') : root.Zhkh;
   const Grounds = typeof module !== 'undefined' && module.exports ? require('./grounds.js') : root.ChargeGrounds;
   const amount = value => new Intl.NumberFormat('ru-RU', {maximumFractionDigits:2}).format(value);
+  const volumeOf = row => Number(Calc.clean(row.quantity).replace(',','.'));
   function facts(text) {
     const result = { area: null, penalties: null };
     const area = text.match(/(?:общая\s+площадь(?:\s+помещения)?|площадь\s+(?:квартиры|помещения))[^\d\n]{0,30}(\d+(?:[.,]\d+)?)/i);
@@ -56,14 +57,14 @@
     if(rows.some(r=>['capital','other'].includes(r.kind)))add('missing','Другие отдельные основания','Капремонт и другие услуги требуют соответствующего акта, договора или решения.', 'consult');
     if (docs.some(d => d.assumedPeriod)) add('missing', 'Уточните месяц квитанций', 'В части файлов месяц не распознан. Подтвердите его перед сравнением периодов.', 'documents');
     const areas = docs.filter(d => d.facts?.area !== null && d.facts?.area !== undefined).map(d => ({value:d.facts.area,name:d.name}));
-    for (const row of rows) if (['maintenance','capital'].includes(row.kind) && row.mode !== 'norm' && row.unit === 'м²' && Number(row.quantity) > 0) areas.push({value:Number(row.quantity),name:row.title});
+    for (const row of rows) if (['maintenance','capital'].includes(row.kind) && row.mode !== 'norm' && row.unit === 'м²' && volumeOf(row) > 0) areas.push({value:volumeOf(row),name:row.title});
     if (profile.sameHome) {
       if (Number(profile.area) > 0) areas.push({value:Number(profile.area),name:'Площадь по вашим документам'});
       if (areas.length > 1 && Math.max(...areas.map(a=>a.value)) - Math.min(...areas.map(a=>a.value)) > .01) add('warning','В расчетах указана разная площадь', areas.map(a=>a.name+': '+amount(a.value)+' м²').join('; ')+'. Проверьте, какой вид площади использует каждая услуга.', 'profile');
-      const water = kind => rows.filter(r=>r.kind===kind && (r.unit || 'м³')==='м³' && r.mode!=='norm' && Number.isFinite(Number(r.quantity)) && r.quantity!=='');
+      const water = kind => rows.filter(r=>r.kind===kind && (r.unit || 'м³')==='м³' && r.mode!=='norm' && Number.isFinite(volumeOf(r)) && r.quantity!=='');
       const cold = water('cold'), hot = water('hot'), sewage = water('sewage');
       if (cold.length === 1 && hot.length === 1 && sewage.length === 1) {
-        const delta = Number(sewage[0].quantity) - Number(cold[0].quantity) - Number(hot[0].quantity);
+        const delta = volumeOf(sewage[0]) - volumeOf(cold[0]) - volumeOf(hot[0]);
         if (Math.abs(delta) > .02) add('warning', 'Водоотведение не равно ХВС + ГВС', `Разница ${amount(delta)} м³. Сверьте даты снятия показаний и схему расчета; компоненты ГВС в Гкал и общедомовые объемы здесь не складываются.`);
         else add('ok','ХВС + ГВС совпадает с водоотведением','Проверены указанные объемы за один месяц одной квартиры.');
       }

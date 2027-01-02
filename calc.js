@@ -1,7 +1,16 @@
 (function (root) {
   'use strict';
+  // Люди копируют суммы как есть: «1 234,56 ₽», «1.234,56», «8 м³». Приводим к обычному числу, сомнительное не угадываем.
+  function clean(value) {
+    const text = String(value ?? '').replace(/[\s\u00a0\u202f]/g, '').replace(/^[−–—]/, '-')
+      .replace(/(?:₽|руб(?:\.|лей|ля|ль)?|р\.?|м³|м3|м²|м2|квт[·*.]?ч|гкал)$/i, '');
+    if (/^-?\d{1,3}(\.\d{3})+,\d+$/.test(text)) return text.replace(/\./g, '');
+    if (/^-?\d{1,3}(,\d{3})+\.\d+$/.test(text)) return text.replace(/,/g, '');
+    return text;
+  }
+
   function number(value, name) {
-    const text = String(value ?? '').trim().replace(/[\s\u00a0\u202f]/g, '').replace(',', '.');
+    const text = clean(value).replace(',', '.');
     if (!/^\d+(\.\d+)?$/.test(text)) throw new Error('Укажите ' + name + ': число не меньше нуля.');
     const result = Number(text);
     if (!Number.isFinite(result) || result > 1e9) throw new Error('Проверьте ' + name + ': слишком большое число.');
@@ -14,7 +23,7 @@
   // Keep decimal inputs as integer fractions until the line is rounded.
   function decimal(value, name) {
     number(value, name);
-    const [whole, fraction=''] = String(value).replace(/\s/g,'').replace(',','.').split('.');
+    const [whole, fraction=''] = clean(value).replace(',','.').split('.');
     if (fraction.length > 30) throw new Error('Слишком много знаков после запятой.');
     return {n:BigInt(whole+fraction), d:10n**BigInt(fraction.length)};
   }
@@ -26,7 +35,8 @@
     return Number((a.n*200n+a.d)/(2n*a.d));
   }
   function signedCents(value,name) {
-    const text=String(value).trim().replace('−','-');
+    const text=clean(value);
+    if(!/^-?\d+([.,]\d+)?$/.test(text))throw new Error('Проверьте '+name+': нужна сумма, например 350,40.');
     return (text.startsWith('-')?-1:1)*rounded(decimal(text.replace(/^-/,'') ,name));
   }
   function calculate(row) {
@@ -78,7 +88,7 @@
   }
   // До 2 копеек на строку - обычное округление: объем в квитанции напечатан короче, чем считал исполнитель.
   const mismatch = difference => Math.abs(difference) > 2;
-  const api = { number, cents, calculate, mismatch };
+  const api = {clean, number, cents, calculate, mismatch };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Zhkh = api;
 })(typeof globalThis === 'undefined' ? this : globalThis);
