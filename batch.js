@@ -1,5 +1,6 @@
 'use strict';
 // Conditions are confirmed once. Invoice prices never select an official rate.
+let contextMonth=null;
 let batchRecords=[], batchContext={}, batchSuggestions={},batchEvidence=null;
 const batchFields=[['city','Город / населенный пункт','text'],['waterSupplier','Поставщик холодной воды и водоотведения','provider'],['heatSupplier','Поставщик тепла и горячей воды','provider'],['gasSupplier','Поставщик газа','provider'],['heatSupply','Получение тепла',[['','Не знаю'],['network','Через тепловую сеть']]],['hotSystem','Система горячей воды',[['','Не знаю'],['open','Открытая'],['closed','Закрытая']]],['gasUse','Использование газа',[['','Не знаю'],['cooking','Только газовая плита'],['heater','Плита и газовый водонагреватель'],['heating','Газовое отопление']]],['electricCategory','Категория электричества',[['','Не знаю'],['ordinary','Город, без льготы за электроплиту'],['electricStove','Стационарная электроплита'],['rural','Сельское население']]],['electricBand','Диапазон потребления',[['','Не знаю'],['1','Первый'],['2','Второй'],['3','Третий']]],['electricZone','Зона электричества',[['','Не знаю'],['single','Одноставочный тариф'],['day','День (две зоны)'],['night','Ночь (две зоны)']]]];
 
@@ -19,8 +20,8 @@ function shortSupplier(value){return value.replace(/ОБЩЕСТВО С ОГРА
 function batchNames(key,month){return [...new Set(batchRecords.filter(r=>Tariffs.effective(r,month)&&supplierKinds[key].test(r.kind)&&r.supplier).map(r=>r.supplier))].sort();}
 function rememberKnownSuppliers(month){
   const chosen=$('entry-supplier').value.trim().toLowerCase();
-  const text=state.invoices.filter(d=>d.period===month).map(d=>d.text).join(' ').toLowerCase();
-  const metadata=state.invoices.filter(d=>d.period===month).flatMap(d=>d.metadata||[ReceiptContext.extract(d.text)]);
+  const text=state.invoices.filter(d=>d.period===month&&!d.assumedPeriod).map(d=>d.text).join(' ').toLowerCase();
+  const metadata=state.invoices.filter(d=>d.period===month&&!d.assumedPeriod).flatMap(d=>d.metadata||[ReceiptContext.extract(d.text)]);
   for(const key of ['city','gasUse']){const values=[...new Set(metadata.map(m=>m[key]).filter(Boolean))];if(!batchContext[key]&&values.length===1)batchContext[key]=values[0];}
   for(const key of Object.keys(supplierKinds)){
     if(batchContext[key])continue;
@@ -32,6 +33,10 @@ function rememberKnownSuppliers(month){
 function scheduleAutomaticTariffs(){batchVersion++;clearTimeout(batchTimer);batchTimer=setTimeout(()=>automaticTariffs(),180);}
 async function automaticTariffs(){
   const version=++batchVersion,file=$('region').value,month=period();
+  if(contextMonth!==null && contextMonth!==month){
+    batchContext={};batchEvidence=null;batchSuggestions={};
+  }
+  contextMonth=month;
   const rows=state.entries.filter(r=>r.enabled&&r.period===month);
   if(!file||!rows.length){batchMissing=[];batchNotice="";renderAutomaticTariffs();return;}
   batchNotice="";
@@ -39,7 +44,7 @@ async function automaticTariffs(){
     const records=await Tariffs.regionData(file);
     if(version!==batchVersion||file!==$('region').value||month!==period())return;
     batchRecords=records;rememberKnownSuppliers(month);
-    batchEvidence=ReceiptContext.evidence(state.invoices.filter(d=>d.period===month).flatMap(d=>d.metadata||[]),rows,month,file);
+    batchEvidence=ReceiptContext.evidence(state.invoices.filter(d=>d.period===month&&!d.assumedPeriod).flatMap(d=>d.metadata||[]),rows,month,file);
     const known={...batchEvidence?.context,...batchContext};
     batchSuggestions=ReceiptContext.suggest(rows,known,records,month);
     batchMissing=batchNeeded(rows).filter(([key])=>!known[key]);
@@ -47,6 +52,7 @@ async function automaticTariffs(){
     let matched=0,eligible=0;const unresolved=[];
     for(const row of rows){
       row.suggested=null;
+      if(state.invoices.some(d=>d.id===row.sourceId&&d.assumedPeriod)){row.official=null;continue;}
       // Preserve a separately chosen official reference; only replace automatic matches.
       if(row.official&&!row.official.automatic&&row.official.month===month)continue;
       row.official=null;
@@ -58,11 +64,12 @@ async function automaticTariffs(){
     const patterns={cold:/питьев|холодн/i,sewage:/водоотвед/i,heat:/теплов/i,hot:/горяч/i,gas:/газ/i,electricity:/электр/i,waste:/отход|тко/i};
     batchMissing=batchNeeded(unresolved.filter(row=>records.some(r=>patterns[row.kind]?.test(r.kind)&&Tariffs.effective(r,month)&&Tariffs.rate(r,row)!==null))).filter(([key])=>!known[key]);
     batchNotice=eligible>matched&&!batchMissing.length?'Для остальных услуг нет однозначно применимой ставки в справочнике.':'';
+    if(eligible&&!matched&&!records.some(record=>Tariffs.effective(record,month)))batchNotice='В выгрузке нет однозначно применимых ставок для региона за '+month+'. Проверена только арифметика.';
     renderAutomaticTariffs();
     $('gis-status').textContent=`Официальные тарифы: сверено ${matched} из ${eligible}. `+(batchMissing.length?'Не установлены автоматически: '+batchMissing.map(f=>f[1].toLowerCase()).join(', ')+'.':batchNotice);
     if(typeof renderResult==='function')renderResult(false);
     document.dispatchEvent(new CustomEvent('automatic-tariffs-result',{detail:{matched,eligible,missing:batchMissing.map(([key,title])=>({key,title}))}}));
-  }catch(error){if(version===batchVersion){batchMissing=[];batchNotice='Не удалось загрузить официальные тарифы: '+error.message;renderAutomaticTariffs();$('gis-status').textContent=batchNotice;document.dispatchEvent(new CustomEvent('automatic-tariffs-result',{detail:{error:error.message,missing:[]}}));}}
+  }catch(error){if(version===batchVersion){for(const row of rows){row.suggested=null;if(row.official?.automatic)row.official=null;}renderResult(false);batchMissing=[];batchNotice='Не удалось загрузить официальные тарифы: '+error.message;renderAutomaticTariffs();$('gis-status').textContent=batchNotice;document.dispatchEvent(new CustomEvent('automatic-tariffs-result',{detail:{error:error.message,missing:[]}}));}}
 }
 async function openBatch(){
   const dialog=$('batch-dialog');if(!dialog.open)dialog.showModal();
@@ -84,8 +91,8 @@ async function openBatch(){
 $('batch-form').onsubmit=event=>{event.preventDefault();$('batch-dialog').close();automaticTariffs();};
 $('gis-check').onclick=()=>{$('conditions-dialog').close();openBatch();};
 $('entry-supplier').addEventListener('change',()=>{for(const key of Object.keys(supplierKinds))delete batchContext[key];scheduleAutomaticTariffs();});
-document.addEventListener('tariff-region-change',()=>{batchVersion++;batchContext={};for(const row of state.entries)if(row.official?.automatic)row.official=null;scheduleAutomaticTariffs();});
-document.addEventListener('receipt-clear',()=>{batchVersion++;clearTimeout(batchTimer);batchContext={};batchMissing=[];});
+document.addEventListener('tariff-region-change',()=>{batchVersion++;batchContext={};batchEvidence=null;batchSuggestions={};for(const row of state.entries){row.official=null;row.suggested=null;}renderAll();scheduleAutomaticTariffs();});
+document.addEventListener('receipt-clear',()=>{batchVersion++;clearTimeout(batchTimer);batchContext={};batchEvidence=null;batchSuggestions={};batchMissing=[];});
 
 function renderAutomaticTariffs(){
   const host=$('automatic-tariffs');if(!host)return;

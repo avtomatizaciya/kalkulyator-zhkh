@@ -11,20 +11,34 @@
     if (!Number.isFinite(value) || Math.abs(value) > 1e12) throw new Error('Результат слишком большой. Проверьте введенные значения.');
     return Math.sign(value) * Math.round((Math.abs(value) + Number.EPSILON * Math.max(1, Math.abs(value))) * 100);
   }
-  // Разность и произведение десятичных чисел дают двоичный хвост (389.8099999999977): без очистки полкопейки округляются вниз.
-  const tidy = value => Number(value.toPrecision(12));
-  function signed(value, name) {
-    const text = String(value ?? '').trim().replace('−', '-');
-    return (text.startsWith('-') ? -1 : 1) * number(text.replace(/^-/, ''), name);
+  // Keep decimal inputs as integer fractions until the line is rounded.
+  function decimal(value, name) {
+    number(value, name);
+    const [whole, fraction=''] = String(value).replace(/\s/g,'').replace(',','.').split('.');
+    if (fraction.length > 30) throw new Error('Слишком много знаков после запятой.');
+    return {n:BigInt(whole+fraction), d:10n**BigInt(fraction.length)};
+  }
+  const multiply = (a,b) => ({n:a.n*b.n,d:a.d*b.d});
+  const plus = (a,b) => ({n:a.n*b.d+b.n*a.d,d:a.d*b.d});
+  const numeric = a => Number(a.n)/Number(a.d);
+  function rounded(a) {
+    if (a.n > 1000000000000n*a.d) throw new Error('Результат слишком большой. Проверьте введенные значения.');
+    return Number((a.n*200n+a.d)/(2n*a.d));
+  }
+  function signedCents(value,name) {
+    const text=String(value).trim().replace('−','-');
+    return (text.startsWith('-')?-1:1)*rounded(decimal(text.replace(/^-/,'') ,name));
   }
   function calculate(row) {
     try {
-      let quantity, formula;
+      let volume, formula;
       if (row.mode === 'meter') {
         const previous = number(row.previous, 'предыдущие показания');
         const current = number(row.current, 'текущие показания');
         if (current < previous) throw new Error('Текущие показания меньше предыдущих. Проверьте счетчик и цифры.');
-        quantity = tidy(current - previous);
+        const before=decimal(row.previous), after=decimal(row.current);
+        volume=plus(after,{n:-before.n,d:before.d});
+        if(volume.n<0n) throw new Error('Текущие показания меньше предыдущих.');
         formula = '(' + current + ' − ' + previous + ')';
       } else if (row.mode === 'norm') {
         const residents = number(row.residents, 'число проживающих');
@@ -32,31 +46,33 @@
         const norm = number(row.norm, 'норматив');
         const coefficient = number(row.coefficient, 'коэффициент');
         if (coefficient <= 0) throw new Error('Коэффициент должен быть больше нуля.');
-        quantity = tidy(residents * norm * coefficient);
+        volume = multiply(multiply(decimal(row.residents),decimal(row.norm)),decimal(row.coefficient));
         formula = residents + ' × ' + norm + ' × ' + coefficient;
       } else {
-        quantity = number(row.quantity, 'объем или площадь');
-        formula = String(quantity);
+        volume = decimal(row.quantity, 'объем или площадь');
+        formula = String(numeric(volume));
       }
       const rate = number(row.rate, row.mode === 'hot' ? 'тариф на холодную воду' : 'тариф');
       const basis = String(row.rateBasis ?? '1');
       if (!['1', '1000'].includes(basis)) throw new Error('Выберите единицу тарифа: за 1 или за 1000.');
-      let total = quantity * rate / Number(basis);
+      const quantity=numeric(volume);
+      let total=multiply(volume,decimal(row.rate));
+      total.d*=BigInt(basis);
       formula += ' × ' + rate;
       if (basis === '1000') formula += ' / 1000';
       if (row.mode === 'hot') {
         const heatPerCube = number(row.heatPerCube, 'расход тепла на подогрев кубометра');
         const heatRate = number(row.heatRate, 'тариф на тепловую энергию');
-        total += quantity * heatPerCube * heatRate;
+        total=plus(total,multiply(volume,multiply(decimal(row.heatPerCube),decimal(row.heatRate))));
         formula += ' + ' + quantity + ' × ' + heatPerCube + ' × ' + heatRate;
       }
       const factor = String(row.factor ?? '').trim() === '' ? 1 : number(row.factor, 'повышающий коэффициент');
       if (factor <= 0) throw new Error('Коэффициент должен быть больше нуля.');
-      if (factor !== 1) { total *= factor; formula = '(' + formula + ') × ' + factor; }
-      const correction = String(row.correction ?? '').trim() === '' ? 0 : signed(row.correction, 'перерасчет');
-      const expected = cents(total) + cents(correction);
-      if (correction) formula += (correction < 0 ? ' − ' : ' + ') + Math.abs(correction);
-      const billed = String(row.billed ?? '').trim() === '' ? null : cents(signed(row.billed, 'начисление из квитанции'));
+      if (factor !== 1) { total=multiply(total,decimal(row.factor)); formula = '(' + formula + ') × ' + factor; }
+      const correction = String(row.correction ?? '').trim() === '' ? 0 : signedCents(row.correction, 'перерасчет');
+      const expected = rounded(total) + correction;
+      if (correction) formula += (correction < 0 ? ' − ' : ' + ') + Math.abs(correction)/100;
+      const billed = String(row.billed ?? '').trim() === '' ? null : signedCents(row.billed, 'начисление из квитанции');
       return { ok: true, quantity, expected, billed, difference: billed === null ? null : billed - expected, formula };
     } catch (error) { return { ok: false, error: error.message }; }
   }

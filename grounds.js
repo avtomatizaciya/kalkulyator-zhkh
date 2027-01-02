@@ -59,7 +59,7 @@
       result.normChecked=true;
       if(printed!==null&&Math.abs(printed-quantity)>.005)add('warning',row.title+': объем отличается от норматива',`По источнику ${value} × ${count} = ${Number(quantity.toFixed(6))}, в квитанции ${printed}. Учтите полный месяц и основания перерасчета.`);
       const official=row.official;
-      if(!official||official.month!==month){add('missing',row.title+': норматив проверен, тариф еще нет','Объем сопоставлен с нормативом. Для независимой проверки суммы выберите подходящую ставку ГИС ЖКХ.');return result;}
+      if(!official||official.assumed||official.month!==month){add('missing',row.title+': норматив проверен, тариф еще нет','Объем сопоставлен с нормативом. Для независимой проверки суммы выберите подходящую ставку ГИС ЖКХ.');return result;}
       if(!compatible(row,ref,official)){add('missing',row.title+': условия тарифа и норматива не согласованы','Проверьте оборудование и категорию потребителя, затем заново выберите подходящий тариф. Сумму по несовместимым основаниям не подтверждаем.');return result;}
       rate=official.rate;
     }

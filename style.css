@@ -130,3 +130,43 @@ body[data-screen=welcome] #automatic-tariffs{display:none}#automatic-tariffs{fle
 
 /* Quiet cross-links, outside the calculation and without promotional cards. */
 .related-calculators{display:flex;align-items:center;justify-content:center;gap:16px;min-height:28px;margin:0 0 3px;font-size:11px;line-height:1.3;white-space:nowrap}.related-calculators span{color:var(--mute)}.related-calculators a{color:var(--mute);text-decoration:none;padding:6px 0}.related-calculators a:hover{color:var(--ink);text-decoration:underline}.related-calculators a:focus-visible{outline:2px solid var(--brand);outline-offset:3px;border-radius:3px}@media(max-width:600px){.related-calculators{gap:13px;font-size:10px;min-height:28px;margin-bottom:2px}}
+
+.result-actions{display:flex;align-items:center;gap:8px;flex-shrink:0}
+#coverage{font-size:13px;letter-spacing:normal;text-transform:none;line-height:1.35;color:var(--ink)}
+#view-result .result-row.needs-review{box-shadow:inset 4px 0 #c27623;background:rgba(207,133,36,.08)}
+#view-result .row-status,#view-result .row-reference{font-size:12px;line-height:1.2}
+#report-dialog{width:min(720px,95vw);max-height:92dvh;padding:20px}
+#report-dialog header{justify-content:space-between}
+#report-content{max-height:58dvh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55;font:inherit;padding:12px;background:var(--field);border-radius:12px}
+@media(max-width:680px){
+ #view-result .view-heading{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:4px}
+ #view-result .view-heading h1{font-size:17px}
+ #coverage{font-size:12px;margin:0}
+ .result-actions .btn{min-height:32px;padding:5px 10px;font-size:13px}
+ #report-dialog{padding:10px}
+ #report-dialog h2{font-size:17px}
+}
+#result-rows input.check-digit{border:2px solid #ba6a13;background:rgba(233,163,49,.16)}
+
+#receipt-images{scrollbar-gutter:stable}
+@media(max-width:600px){
+ body[data-screen=workspace] #profile-open{display:inline-flex;font-size:10px;padding:4px 6px;min-height:30px}
+ body[data-screen=workspace] .header-actions{gap:4px}
+ body[data-screen=workspace] .brand{gap:4px;font-size:12px}
+ #view-result .view-heading>div:first-child{max-width:none;width:100%}
+ #view-result .view-heading #coverage{font-size:11px;line-height:1.35;max-width:none}
+ #view-result .verification-summary{display:none}
+ #view-result .result-row{position:relative;padding:8px 8px 34px;gap:4px}
+ #view-result .result-row .fld,#view-result .result-row .result-number{position:static}
+ #view-result .result-row .row-reference,#view-result .result-row .row-status{
+   position:absolute;bottom:5px;font-size:10px;line-height:1.1;max-width:49%;overflow-wrap:normal;word-break:normal
+ }
+ #view-result .row-reference{left:8px;text-align:left}
+ #view-result .row-status{right:8px;text-align:right}
+ #view-result .result-row .row-formula{display:none}
+ #view-result .services-heading p{display:none}
+ #view-result .result-service>strong{font-size:12px}
+ #view-result .metrics article{padding:7px 4px}
+ #view-result .metrics{margin:5px 0 8px}
+ #view-result .result-fields input{padding:2px!important}
+}

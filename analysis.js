@@ -16,6 +16,14 @@
     }
     return result;
   }
+  function compare(row,period,ground=Grounds.inspect(row,period)) {
+    const result=Calc.calculate(row);
+    const official=row.mode!=='hot' && row.official?.month===period && !row.official.assumed ? row.official : null;
+    const reference=official && result.ok ? Calc.calculate({...row,rate:String(official.rate)}) : null;
+    const confirmed=result.ok && ground.expected!==undefined && !row.official?.assumed;
+    const primary=confirmed?{...result,expected:ground.expected,difference:ground.difference,formula:'По подтверждённому основанию'}:reference?.ok?reference:result;
+    return {result,official:reference?.ok?official:null,primary,reference,confirmed};
+  }
   function check(entries, invoices, profile, period) {
     const rows = entries.filter(r => r.enabled && r.period === period), docs = invoices.filter(d => d.period === period);
     let normCount=0,maintenanceCount=0;
@@ -25,16 +33,16 @@
     if (unread.length) add('missing', `Не удалось распределить ${unread.length} квитанций`, 'Текст сохранен в разделе квитанций. Внесите недостающие услуги вручную; автоматически прочитанные документы сохранены.', 'documents');
     for (const row of rows) {
       const grounds=Grounds.inspect(row,period);checks.push(...grounds.checks);normCount+=Number(grounds.normChecked);maintenanceCount+=Number(grounds.maintenanceChecked);
-      const result = Calc.calculate(row);
+      const {result,official,primary,reference}=compare(row,period,grounds);
       if (!result.ok) { add('missing', row.title + ': не хватает данных', result.error); continue; }
       valid++; expected += result.expected;
       if (result.billed !== null) { compared++; comparedExpected += result.expected; billed += result.billed; difference += result.difference; }
-      if(result.billed!==null){const chosen=row.official?.month===period?row.official:row.suggested?.month===period?row.suggested:null;const official=row.mode!=='hot'&&chosen?Calc.calculate({...row,rate:String(chosen.rate)}):null;const primary=official?.ok?official:result;primaryExpected+=primary.expected;primaryDifference+=primary.difference;}
+      if(result.billed!==null){primaryExpected+=primary.expected;primaryDifference+=primary.difference;}
       else add('missing', row.title + ': нет начисления', 'Введите сумму именно за эту услугу, без долга и пеней.');
       if (Calc.mismatch(result.difference)) add('warning', row.title + ': разница ' + amount(result.difference / 100) + ' ₽', 'Объем × тариф с напечатанными коэффициентом и перерасчетом отличается от начисления. Сверьте цифры и запросите расшифровку. Это не доказательство переплаты.');
       if (row.mode === 'hot') add('missing', row.title + ': нужны основания обоих компонентов ГВС', 'Одна выбранная ставка не подтверждает всю двухкомпонентную сумму. Уточните тариф теплоносителя, тариф тепла и расход тепла на подогрев; сверка арифметики остается доступной.', 'tariff');
-      if (row.mode !== 'hot' && row.official && row.official.month === period) {
-        const reference = Calc.calculate({...row,rate:String(row.official.rate)});
+      if (official) {
+
         if (reference.ok && reference.billed !== null) {
           officialCount++; officialDifference += reference.difference;
           if (Calc.mismatch(reference.difference)) add('warning', row.title + ': отличается от ставки ГИС ЖКХ', `Разница ${amount(reference.difference / 100)} ₽ при том же объеме. Подтвердите поставщика, категорию, единицу и период выбранной ставки.`, 'tariff');
@@ -66,14 +74,26 @@
     if (profile.verification === 'expired') add('advice','Истек срок поверки счетчика воды','Уточните сведения во ФГИС «Аршин», возможность поверки или замены и порядок возобновления учета.', 'consult');
     if (rows.some(r => (r.method === 'normative' || r.mode === 'norm')&&!r.grounds)) add('missing','Сверьте объем с официальным нормативом','Выберите источник для региона, оборудования, периода и укажите подтвержденных жителей или площадь.', 'grounds');
     const previous = [...new Set(entries.filter(r=>r.enabled && r.period<period).map(r=>r.period))].sort().at(-1);
-    if (previous && profile.sameHome && !docs.some(d=>d.assumedPeriod)) for (const kind of ['cold','hot','electricity','gas']) {
+    if (previous && profile.sameHome && !invoices.some(d=>[period,previous].includes(d.period)&&d.assumedPeriod)) for (const kind of new Set(rows.map(r=>r.kind))) {
       const now = rows.filter(r=>r.kind===kind), old = entries.filter(r=>r.enabled && r.period===previous && r.kind===kind);
       if (now.length!==1 || old.length!==1 || now[0].unit!==old[0].unit || now[0].mode!==old[0].mode) continue;
       const a = Calc.calculate(now[0]), b = Calc.calculate(old[0]);
+      if (!a.ok || !b.ok || a.billed===null || b.billed===null || now[0].title!==old[0].title || now[0].mode==='hot') continue;
+      const delta=a.billed-b.billed;
+      if (delta) {
+        const volume=Calc.calculate({...old[0],mode:'quantity',quantity:String(a.quantity)});
+        const price=Calc.calculate({...now[0],mode:'quantity',quantity:String(a.quantity),factor:old[0].factor,correction:old[0].correction});
+        if(volume.ok && price.ok){
+          const change=v=>(v>0?'+':'')+amount(v/100)+' ₽';
+          const rest=delta-price.expected+b.expected;
+          add('advice',now[0].title+' · '+change(delta)+' к '+previous,
+            'Изменение объёма '+change(volume.expected-b.expected)+', тарифа '+change(price.expected-volume.expected)+', прочих начислений и округления '+change(rest)+'.','history');
+        }
+      }
       if (a.ok && b.ok && b.quantity>0 && a.quantity/b.quantity>1.4) add('advice',now[0].title+': вырос расход',`По сравнению с ${previous} расход выше на ${amount((a.quantity/b.quantity-1)*100)}%. Проверьте длину периода, показания, число проживающих и возможные утечки. Рост сам по себе не означает ошибку.`,'history');
     }
     const priority = {warning:0,missing:1,advice:2,ok:3}; checks.sort((a,b)=>priority[a.type]-priority[b.type]);
     return {compared,comparedExpected,primaryExpected,primaryDifference,eligible,normCount,maintenanceCount,rows:rows.length,valid,expected,billed,difference,officialCount,officialDifference,checks,previous};
   }
-  const api = {facts,check}; if (typeof module !== 'undefined' && module.exports) module.exports=api; else root.ReceiptAnalysis=api;
+  const api = {facts,check,compare}; if (typeof module !== 'undefined' && module.exports) module.exports=api; else root.ReceiptAnalysis=api;
 })(globalThis);

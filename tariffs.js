@@ -4,7 +4,30 @@
   const norm = value => String(value || '').toLowerCase().replace(/ё/g, 'е');
   const patterns = { cold:/питьев|холодн/, hot:/горяч/, sewage:/водоотвед/, heat:/теплов/, gas:/газ/, electricity:/электр/, waste:/отход|тко/ };
   function decode(data) { return data.rows.map(row => Object.fromEntries(fields.map((field, i) => [field, data.strings[row[i]]]))); }
+  const cutoff='2027-01';
+  function combine(older,newer,corrections,region){
+    const previous=mergeCorrections(decode(older),corrections,region);
+    return previous.map(r=>({...r,before:cutoff})).concat(decode(newer).map(r=>({...r,since:cutoff})));
+  }
+  async function archive(path){
+    const res=await fetch(path);
+    if(!res.ok)throw new Error('Не удалось загрузить тарифы. Повторите попытку.');
+    return res.json();
+  }
+  async function catalog(){
+    const [current,previous]=await Promise.all([archive('data/tariffs-2027/index.json'),archive('data/tariffs/index.json')]);
+    return {...current,previous};
+  }
+  function snapshot(manifest,month){return month<cutoff?manifest.previous:manifest;}
+  async function regionArchive(manifest,file){
+    const name=manifest.regions.find(r=>r.file===file)?.name;
+    const history=manifest.previous.regions.find(r=>r.name===name);
+    if(!name||!history)throw new Error('Нет данных для региона');
+    const [older,newer,fixes]=await Promise.all([archive('data/tariffs/'+history.file),archive('data/tariffs-2027/'+file),archive('data/tariff-corrections.json')]);
+    return combine(older,newer,fixes,name);
+  }
   function effective(record, month) {
+    if((record.before && month>=record.before)||(record.since && month<record.since))return false;
     if (!/^20\d{2}-\d{2}$/.test(month)) return false;
     const range = record.period.match(/(\d{4}-\d{2}-\d{2})\s*-\s*(\d{4}-\d{2}-\d{2}|по\s+(?:наст\.?\s*время|настоящее\s+время))/i);
     const first=month+'-01',last=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5)),0)).toISOString().slice(0,10);
@@ -20,9 +43,12 @@
     const unit = norm(match[2]), expected = row.unit || ({ electricity:'кВт', heat:'Гкал', maintenance:'м²', capital:'м²', waste:'ед.', other:'ед.' }[row.kind] || 'м³');
     const compatible = expected === 'Гкал' ? /гигакал|гкал/.test(unit) : expected === 'кВт' || /кВт/.test(expected) ? /киловатт.*час|квт/.test(unit) : expected === 'м³' ? /кубическ.*метр|м3|м³/.test(unit) : false;
     if (!compatible) return null;
-    const value = Number(match[1].replace(/\s/g, '').replace(',', '.'));
-    const sourceBasis = /тыс|тысяч|1000/.test(unit) ? 1000 : 1;
-    return Number.isFinite(value) ? value * Number(row.rateBasis || 1) / sourceBasis : null;
+    const raw=match[1].replace(/\s/g,'').replace(',','.');
+    const basis=Number(row.rateBasis||1);
+    if(basis!==1 && basis!==1000)return null;
+    const power=(basis===1000?3:0)-(/тыс|тысяч|1000/.test(unit)?3:0);
+    const value=Number(raw+'e'+power);
+    return Number.isFinite(value)?value:null;
   }
   function active(records, month) {
     const dated = record => {
@@ -107,30 +133,27 @@
     });
     return [...result,...additions];
   }
-  const api = { decode, effective, rate, active, candidates, match, mergeCorrections };
+  const api = { catalog, snapshot, regionArchive, combine, decode, effective, rate, active, candidates, match, mergeCorrections };
   if (typeof module !== 'undefined' && module.exports) { module.exports = api; return; }
   if (!document.getElementById('tariff-dialog')) { root.Tariffs = api; return; }
   let manifest, records = [], target = null, loadVersion = 0, resultPage = 0;
   const el = id => document.getElementById(id);
   const regionCache = new Map();
+  api.archiveDate=()=>manifest&&snapshot(manifest,el('period').value).date?.split('-').reverse().join('.');
   api.regionData = async file => {
     await init();
     if(file?.startsWith('norm:'))throw new Error('В тарифной выгрузке этот регион отсутствует. Его нормативы доступны отдельно; тариф проверьте по своему первоисточнику.');
     if (!file || !manifest.regions.some(r => r.file === file)) throw new Error('Выберите регион');
     if (!regionCache.has(file)) {
-      const response = await fetch('data/tariffs/' + file);
-      if (!response.ok) throw new Error('Не удалось загрузить ставки региона. Повторите попытку.');
-      const raw=decode(await response.json()),correctionResponse=await fetch('data/tariff-corrections.json');
-      if(!correctionResponse.ok)throw new Error('Не удалось загрузить уточнения официальных ставок.');
-      regionCache.set(file,mergeCorrections(raw,await correctionResponse.json(),manifest.regions.find(r=>r.file===file).name));
+      regionCache.set(file,await regionArchive(manifest,file));
     }
     return regionCache.get(file);
   };
-  api.reference = (record, row, month) => ({...record, rate:rate(record,row), source:record.sourceUrl||manifest.source, sourceDate:record.sourceDate||manifest.date, month});
+  api.reference = (record, row, month) => ({...record, rate:rate(record,row), source:record.sourceUrl||snapshot(manifest,month).source, sourceDate:record.sourceDate||snapshot(manifest,month).date, month});
   async function init() {
     if (!manifest) {
       try {
-        const response = await fetch('data/tariffs/index.json'); if (!response.ok) throw new Error(); manifest = await response.json();
+        manifest = await catalog();
         for (const region of manifest.regions) for (const id of ['tariff-region','region']) { const option = document.createElement('option'); option.value = region.file; option.textContent = region.name; el(id).append(option); }
         // Norms have additional regions that are absent from the tariff snapshot.
         try {
@@ -164,6 +187,11 @@
   }
   function search() {
     const host = el('tariff-results'); host.replaceChildren();
+    if(manifest){
+      const source=snapshot(manifest,el('tariff-month').value||el('period').value);
+      const link=document.createElement('a');link.href=source.source;link.target='_blank';link.rel='noopener';
+      link.textContent='Архив ГИС ЖКХ от '+source.date;el('tariff-origin').replaceChildren(link);
+    }
     if (!target) return;
     if (!records.length) { host.textContent = 'Выберите регион.'; return; }
     const row = { ...values(target), unit: target.dataset.unit }, pattern = patterns[row.kind];

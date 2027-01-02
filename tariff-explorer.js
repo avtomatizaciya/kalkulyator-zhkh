@@ -9,7 +9,7 @@ const date = value => value?.replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$3.$2.$1') ||
 const collator = new Intl.Collator('ru', { numeric: true });
 const cache = new Map();
 let comparisonRecords=[],comparisonRequest=0;
-let manifest, corrections, records = [], current = [], groups = [], page = 0, request = 0;
+let manifest, records = [], current = [], groups = [], page = 0, request = 0;
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -38,12 +38,6 @@ function namedOptions(values, label = value => value) {
     .sort((a, b) => collator.compare(a[1], b[1]));
 }
 
-async function json(path) {
-  const response = await fetch(path);
-  if (!response.ok) throw new Error(path);
-  return response.json();
-}
-
 function clear(message, retry = false) {
   el('status').textContent = message;
   el('retry').hidden = !retry;
@@ -55,7 +49,7 @@ function clear(message, retry = false) {
 
 async function start() {
   try {
-    manifest = await json('data/tariffs/index.json');
+    manifest = await Tariffs.catalog();
     options(region, manifest.regions.map(item => [item.file, item.name.trim()]));
     options(el('compare-region'),manifest.regions.map(item=>[item.file,item.name.trim()]),'Только выбранный регион');
     region.value = manifest.regions.find(item => /ярославская область/i.test(item.name))?.file ?? region.value;
@@ -80,13 +74,7 @@ async function loadRegion() {
   clear('Загружаем ставки региона…');
   try {
     if (!cache.has(selected)) {
-      const [raw, amendments] = await Promise.all([
-        json(`data/tariffs/${selected}`),
-        corrections ?? json('data/tariff-corrections.json')
-      ]);
-      corrections = amendments;
-      const name = manifest.regions.find(item => item.file === selected).name;
-      cache.set(selected, Tariffs.mergeCorrections(Tariffs.decode(raw), corrections, name));
+      cache.set(selected,await Tariffs.regionArchive(manifest,selected));
     }
     if (version !== request) return;
     records = cache.get(selected);
@@ -102,6 +90,9 @@ function render() {
     clear('Укажите месяц и год действия тарифа.');
     return;
   }
+  const snapshot=Tariffs.snapshot(manifest,month.value);
+  el('snapshot-date').textContent='Выгрузка от '+date(snapshot.date);
+  el('archive').href=snapshot.source;
   const active = Tariffs.active(records, month.value);
   options(service, namedOptions(active.map(record => record.kind)), 'Все услуги');
   const matchingService = active.filter(record => !service.value || record.kind === service.value);
@@ -238,10 +229,10 @@ function showSource(record) {
     ['Льготный тариф', record.discount], ['Составной тариф', record.composite],
     ['Документ', record.act], ['Идентификатор тарифа', record.id],
     [record.replacesPriceId ? 'Идентификатор уточнённой ставки' : 'Идентификатор ставки', record.replacesPriceId || record.priceId],
-    [record.sourceUrl ? 'Дата уточнения' : 'Дата выгрузки', date(record.sourceDate || manifest.date)]
+    [record.sourceUrl ? 'Дата уточнения' : 'Дата выгрузки', date(record.sourceDate || Tariffs.snapshot(manifest,month.value).date)]
   ];
   el('source-details').replaceChildren(...fields.filter(([, value]) => value).flatMap(([label, value]) => [node('dt', label), node('dd', value)]));
-  el('source-link').href = record.sourceUrl || manifest.source;
+  el('source-link').href = record.sourceUrl || Tariffs.snapshot(manifest,month.value).source;
   el('source-link').textContent = record.sourceUrl ? 'Открыть документ ↗' : 'Скачать архив ГИС ЖКХ ↗';
   el('source-dialog').showModal();
 }
@@ -252,7 +243,7 @@ el('compare-region').addEventListener('change',async()=>{
   el('compare-status').textContent=file?'Загружаем второй регион…':'';if(!file)return;
   try{
     const name=manifest.regions.find(r=>r.file===file).name.trim();
-    if(!cache.has(file))cache.set(file,Tariffs.mergeCorrections(Tariffs.decode(await json(`data/tariffs/${file}`)),corrections,name));
+    if(!cache.has(file))cache.set(file,await Tariffs.regionArchive(manifest,file));
     if(version!==comparisonRequest)return;
     comparisonRecords=cache.get(file).map(r=>({...r,sourceRegion:name}));el('compare-status').textContent='Сопоставление цен: одинаковые услуга и единица. Условия могут отличаться.';render();
   }catch{if(version===comparisonRequest)el('compare-status').textContent='Второй регион не загрузился. Выберите его повторно.';}

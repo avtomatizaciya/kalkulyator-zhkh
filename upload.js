@@ -89,7 +89,20 @@ async function recognizeImage(image, job) {
       try{await worker.setParameters({tessedit_pageseg_mode:'3'});const next=await Promise.race([worker.recognize(refined,{}, {text:true,tsv:true}),timeout]);data=next.data;canvas.width=canvas.height=0;canvas=refined;}
       catch(error){refined.width=refined.height=0;refinementExpired=true;}
     }
-    const words = (data.tsv || '').split('\n').slice(1).map(line => line.split('\t')).filter(c => c[0] === '5' && c[11]?.trim()).map(c => ({ x: Number(c[6]), y: Number(c[7]), w: Number(c[8]), h: Number(c[9]), confidence: Number(c[10]), text: c.slice(11).join('\t') }));
+    const wordsFrom = data => (data.tsv || '').split('\n').slice(1).map(line => line.split('\t')).filter(c => c[0] === '5' && c[11]?.trim()).map(c => ({ x: Number(c[6]), y: Number(c[7]), w: Number(c[8]), h: Number(c[9]), confidence: Number(c[10]), text: c.slice(11).join('\t') }));
+    // On a failed table read, try sparse layout once under the original time limit.
+    let words=wordsFrom(data);
+    const page=items=>({width:canvas.width,height:canvas.height,words:items});
+    if(!refinementExpired && typeof Receipt!=='undefined' && !Receipt.parse(data.text,[page(words)]).rows.length){
+      try{
+        await worker.setParameters({tessedit_pageseg_mode:'11'});
+        const other=await Promise.race([worker.recognize(canvas,{}, {text:true,tsv:true}),timeout]);
+        const alternative=wordsFrom(other.data);
+        if(Receipt.parse(other.data.text,[page(alternative)]).rows.length){
+          data=other.data;words=alternative;
+        }
+      }catch{refinementExpired=true;}
+    }
     // Re-read long numbers with ambiguous punctuation as isolated cells. Changed digits require
     // agreement of two segmentation modes; no value is inferred from a charge.
     let text=data.text;
@@ -157,7 +170,7 @@ async function recognizeImage(image, job) {
       }catch(error){/* Preserve the initial reading when optional refinement is unavailable. */}
     }
     if(job!==receiptJob)throw new Error('Отменено');
-    const result = { text, pages: [{ width: canvas.width, height: canvas.height, words }] };
+    const result = { text, pages: [page(words)] };
     canvas.width = canvas.height = 0; return result;
   } finally { clearTimeout(deadline); await worker.terminate(); if (receiptWorker === worker) receiptWorker = null; }
 }
@@ -199,7 +212,10 @@ async function readPdf(file, job, queue=null) {
       if(job!==receiptJob)throw new Error('Отменено');
       uploadStatus(`Готовим PDF: страница ${i} из ${pdf.numPages}. Выделите таблицу без личных реквизитов.`);
       const page=await pdf.getPage(i),base=page.getViewport({scale:1}),viewport=page.getViewport({scale:Math.min(6,4800/Math.max(base.width,base.height))});
-      const content=await page.getTextContent();metadata.push(ReceiptContext.extract(content.items.map(item=>item.str).join(' ')));
+      // Invisible PDF text is not evidence of a printed charge. Read pixels instead.
+      const operators=await page.getOperatorList();
+      const invisible=operators.fnArray.some((op,i)=>op===pdfjs.OPS.setTextRenderingMode&&(operators.argsArray[i][0]&3)===3);
+      const content=invisible?{items:[]}:await page.getTextContent();metadata.push(ReceiptContext.extract(content.items.map(item=>item.str).join(' ')));
       const nativeWords=content.items.filter(item=>item.str?.trim()).map(item=>{const t=pdfjs.Util.transform(viewport.transform,item.transform),height=Math.hypot(t[2],t[3]);return {text:item.str,x:t[4],y:t[5]-height,w:item.width*viewport.scale,h:height};});
       const canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
       try {

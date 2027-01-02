@@ -234,6 +234,12 @@
       const dates = [...new Set([...text.matchAll(/На\s+01\.(\d{2})\.(20\d{2})/g)].map(m => m[2] + '-' + m[1]))].sort();
       if (dates.length === 2 && new Date(dates[1] + '-01').getTime() === Date.UTC(Number(dates[0].slice(0, 4)), Number(dates[0].slice(5)), 1)) period = dates[0];
     }
+    // Flag uncertain readings without trying to reconstruct missing prices from totals.
+    const uncertain=new Set(pages.flatMap(p=>p.words||[]).filter(w=>Number.isFinite(w.confidence)&&w.confidence<75&&/^-?\d+(?:[.,]\d+)?$/.test(w.text)).map(w=>Number(w.text.replace(',','.'))));
+    if(uncertain.size)for(const row of rows){
+      const fields=['quantity','rate','billed'].filter(key=>row[key]!==''&&uncertain.has(Number(String(row[key]).replace(',','.'))));
+      if(fields.length)row.uncertain=fields;
+    }
     return { rows, period, hasBalance: /долг|аванс|пени|сальдо/i.test(text), thousand };
   }
   const api = { parse, tableRows };
